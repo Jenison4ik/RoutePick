@@ -1,0 +1,26 @@
+{
+  "name": "routepick",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "routepick": "./src/cli.ts"
+  },
+  "scripts": {
+    "start": "bun src/cli.ts",
+    "build": "bun scripts/build.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "install:local": "bun install --frozen-lockfile && bun scripts/build.ts --install"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2"
+  },
+  "dependencies": {
+    "@bunli/core": "^0.9.1",
+    "@bunli/runtime": "^0.3.2",
+    "@opentui/core": "0.1.97",
+    "zod": "^4.6.7"
+  }
+}
