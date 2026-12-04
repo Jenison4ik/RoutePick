@@ -83,13 +83,8 @@ async function editSubscription(config: Config, prompt: PromptApi, ask: Subscrip
   };
 }
 
-async function editService(config: Config, prompt: PromptApi): Promise<Config> {
-  const index = await chooseEntry(prompt, "Service", config.services);
-  if (index === null) return config;
+async function editService(config: Config, prompt: PromptApi, index: number): Promise<Config> {
   const previous = config.services[index];
-  if (previous && await prompt.confirm("Remove this service?", { default: false })) {
-    return { ...config, services: config.services.filter((_, position) => position !== index) };
-  }
   const label = await prompt("Service name", { schema: name, default: previous?.name });
   const url = await prompt("Service HTTPS URL", { schema: httpsUrl, default: previous?.url });
   const status = await prompt("Expected HTTP status", {
@@ -106,6 +101,79 @@ async function editService(config: Config, prompt: PromptApi): Promise<Config> {
   const services = config.services.slice();
   services[index] = serviceSchema.parse({ name: label, url, status, timeoutMs, bodyIncludes });
   return { ...config, services };
+}
+
+async function manageServices(
+  config: Config,
+  prompt: PromptApi,
+  save: (updated: Config) => Promise<Config>,
+  signal: AbortSignal,
+): Promise<void> {
+  while (!signal.aborted) {
+    const title = config.services.length
+      ? `HTTPS services · ${config.services.length} saved`
+      : "HTTPS services · No saved services";
+
+    let choice: string | string[];
+    try {
+      choice = await prompt.filter(title, {
+        placeholder: "Search by name or address",
+        options: [
+          ...config.services.map((service, index) => ({
+            label: `${service.name} · ${new URL(service.url).href}`,
+            value: String(index),
+          })),
+          { label: "Add new service", value: "add" },
+          { label: "Back to main menu", value: done },
+        ],
+      });
+    } catch (error) {
+      if (error instanceof PromptCancelledError) return;
+      throw error;
+    }
+    if (choice === done || Array.isArray(choice)) return;
+
+    try {
+      if (choice === "add") {
+        config = await save(await editService(config, prompt, config.services.length));
+        continue;
+      }
+
+      const index = Number(choice);
+      const service = config.services[index];
+      if (!service) continue;
+
+      const action = await prompt.select(service.name, {
+        options: [
+          { label: "View details", value: "view" },
+          { label: "Edit service", value: "edit" },
+          { label: "Remove service", value: "remove" },
+          { label: "Back to HTTPS services", value: done },
+        ],
+      });
+
+      if (action === "view") {
+        await prompt.pager([
+          new URL(service.url).href,
+          `Expected HTTP status: ${service.status}`,
+          `Timeout: ${service.timeoutMs} ms`,
+        ].join("\n"), { title: service.name });
+      } else if (action === "edit") {
+        config = await save(await editService(config, prompt, index));
+      } else if (action === "remove" &&
+        await prompt.confirm(`Remove “${service.name}” from HTTPS services?`, { default: false })) {
+        config = await save({
+          ...config,
+          services: config.services.filter((_, position) => position !== index),
+        });
+      }
+    } catch (error) {
+      if (signal.aborted) return;
+      if (!(error instanceof PromptCancelledError)) {
+        console.error(error instanceof Error ? error.message : "Could not update HTTPS services.");
+      }
+    }
+  }
 }
 
 async function chooseEntry(prompt: PromptApi, label: string, entries: { name: string }[]): Promise<number | null> {
@@ -211,6 +279,15 @@ async function configure(
     }
   }
 
+  const save = async (updated: Config): Promise<Config> => {
+    const parsed = configSchema.safeParse(updated);
+    if (!parsed.success) throw new Error("Settings are invalid. Subscription names and service names must be unique.");
+    await writePrivateJson(path, parsed.data);
+    config = parsed.data;
+    console.log("Settings saved.");
+    return config;
+  };
+
   while (!signal.aborted) {
     const prompt = currentPrompt();
     const mode = config.mode === "proxy" ? "Local proxy" : "System tunnel";
@@ -246,20 +323,19 @@ async function configure(
         await showStatus(path);
         continue;
       }
+      if (action === "services") {
+        await manageServices(config, prompt, save, signal);
+        continue;
+      }
       const updated = action === "subscriptions" ? await editSubscription(config, prompt, ask)
-        : action === "services" ? await editService(config, prompt)
         : action === "filters" ? await editFilters(config, prompt, scanner, signal) : await editMode(config, prompt);
       if (updated === config) continue;
 
-      const parsed = configSchema.safeParse({
+      await save({
         ...updated,
         services: !config.subscriptions.length && !updated.services.length && updated.subscriptions.length
           ? [starterService] : updated.services,
       });
-      if (!parsed.success) throw new Error("Settings are invalid. Subscription names and service names must be unique.");
-      await writePrivateJson(path, parsed.data);
-      config = parsed.data;
-      console.log("Settings saved.");
     } catch (error) {
       if (signal.aborted) return;
       if (!(error instanceof PromptCancelledError)) {
