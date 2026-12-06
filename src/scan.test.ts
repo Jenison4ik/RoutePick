@@ -14,6 +14,39 @@ function subscriptionResponse(status = 200): typeof fetch {
   });
 }
 
+test("reports a subscription failure while another download is still pending", async () => {
+  const slow = Promise.withResolvers<Response>();
+  const failure = Promise.withResolvers<string>();
+  const messages: string[] = [];
+  const fetchMock = spyOn(globalThis, "fetch").mockImplementation(Object.assign(
+    async (url: string | Request | URL) => String(url).endsWith("/slow") ? slow.promise : new Response(null, { status: 403 }),
+    { preconnect: fetch.preconnect },
+  ));
+  const scanner = createScanner(undefined, (message) => {
+    messages.push(message);
+    if (message.includes("HTTP 403")) failure.resolve(message);
+  });
+  const inventory = scanner.inventory({
+    ...config,
+    subscriptions: [...config.subscriptions, { name: "Slow Provider", url: "https://example.net/slow" }],
+  }, new AbortController().signal);
+  const release = setTimeout(() => slow.resolve(new Response(link)), 1000);
+  try {
+    const first = await Promise.race([failure.promise, inventory.then(() => "inventory finished")]);
+    expect(first).toContain("Example Provider");
+    expect(messages).toContain("Slow Provider · Downloading subscription…");
+    expect(messages).not.toContain("Slow Provider · Imported 1 node(s).");
+    slow.resolve(new Response(link));
+    expect((await inventory).nodes).toHaveLength(1);
+    expect(messages.at(-1)).toBe("Slow Provider · Imported 1 node(s).");
+  } finally {
+    clearTimeout(release);
+    slow.resolve(new Response(link));
+    await inventory;
+    fetchMock.mockRestore();
+  }
+});
+
 test("retains the last import during transient HTTP failures and invalidates it on access rejection", async () => {
   const fetchMock = spyOn(globalThis, "fetch").mockImplementation(subscriptionResponse());
   const scanner = createScanner();

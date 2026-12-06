@@ -1,4 +1,5 @@
 import { createServer } from "node:net";
+import { delimiter } from "node:path";
 import type { Node } from "./subscriptions";
 
 const loopback = "127.0.0.1";
@@ -17,6 +18,8 @@ export interface XrayOptions {
   interface?: string;
   /** Enable when running a Linux TUN on a machine with systemd-resolved. */
   manageSystemDns?: boolean;
+  tunnelName?: string;
+  dnsCommandDirectory?: string;
 }
 
 export interface XraySession {
@@ -53,6 +56,7 @@ export function buildXrayConfig(node: Node, port: number, options: XrayOptions) 
     tag: tunnelTag,
     protocol: "tun",
     settings: {
+      ...(options.tunnelName ? { name: options.tunnelName } : {}),
       gateway: ["198.18.0.1/30", "fdfe:dcba:9876::1/126"],
       // More specific routes win over the physical defaults without deleting them.
       autoSystemRoutingTable: ["0.0.0.0/1", "128.0.0.0/1", "::/1", "8000::/1"],
@@ -110,6 +114,9 @@ async function readStartupLog(
       for (const line of lines) {
         if (/\[Warning\] core: Xray \S+ started\s*$/.test(line)) ready();
         if (/address already in use/i.test(line)) failed("Xray could not bind the loopback port");
+        if (/unable to set the system DNS/i.test(line)) {
+          failed("Xray could not configure tunnel DNS. On Linux, run bun run install:local to refresh the DNS permissions.");
+        }
         if (/operation not permitted|permission denied/i.test(line)) {
           failed("Xray was denied permission to start");
         }
@@ -134,6 +141,9 @@ export async function startXray(node: Node, options: XrayOptions): Promise<XrayS
       stdin: new Blob([JSON.stringify(config)]),
       stdout: "pipe",
       stderr: "pipe",
+      ...(options.manageSystemDns && options.dnsCommandDirectory ? {
+        env: { ...process.env, PATH: `${options.dnsCommandDirectory}${delimiter}${process.env.PATH ?? ""}` },
+      } : {}),
     });
   } catch {
     throw new Error("Cannot launch Xray. Check that the configured binary is installed and executable");

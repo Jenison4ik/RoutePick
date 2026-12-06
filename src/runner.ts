@@ -1,11 +1,12 @@
-import { existsSync } from "node:fs";
+import { accessSync, constants, existsSync } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
 import { dirname } from "node:path";
 import { createEndpointResolver } from "./bootstrap.ts";
 import { requireReady, writePrivateJson } from "./config.ts";
 import type { Config, Mode } from "./config.ts";
-import { xrayBinary } from "./embedded.ts";
-import { createScanner, printScan } from "./scan.ts";
+import { managedTunnelXray, usesBundledXray, xrayBinary } from "./embedded.ts";
+import { createScanner, printScanSummary } from "./scan.ts";
+import { tunnelInterface } from "./tunnel.ts";
 import { startXray } from "./xray.ts";
 import type { XraySession } from "./xray.ts";
 
@@ -74,9 +75,31 @@ export async function runRoute(config: Config, path: string, mode: Mode, signal:
   if (mode === "tunnel" && !["darwin", "linux"].includes(process.platform)) {
     throw new Error("Tunnel mode supports Linux and macOS.");
   }
+  const managed = mode === "tunnel" ? managedTunnelXray(config.xray) : undefined;
+  if (mode === "tunnel" && process.platform === "linux") {
+    if (!existsSync("/dev/net/tun")) {
+      throw new Error("Tunnel mode requires /dev/net/tun. Enable TUN on the host or use routepick run --mode proxy.");
+    }
+    if (usesBundledXray(config.xray) && process.getuid?.() !== 0 && !managed) {
+      throw new Error("Linux tunnel permissions are missing. Run bun run install:local from the RoutePick project to set them up.");
+    }
+    if (managed) {
+      try {
+        accessSync("/dev/net/tun", constants.R_OK | constants.W_OK);
+      } catch {
+        throw new Error("This account cannot open /dev/net/tun. Check the host's TUN device permissions.");
+      }
+    }
+  }
   const uplink = mode === "tunnel" ? config.uplinkInterface || await defaultInterface() : config.uplinkInterface;
-  const manageSystemDns = mode === "tunnel" && process.platform === "linux" &&
-    Boolean(Bun.which("resolvectl")) && existsSync("/run/systemd/resolve/io.systemd.Resolve");
+  const dnsCommandDirectory = managed ? dirname(managed) : undefined;
+  const resolvedRunning = mode === "tunnel" && process.platform === "linux" &&
+    existsSync("/run/systemd/resolve/io.systemd.Resolve");
+  const resolvectl = dnsCommandDirectory ? Bun.which(`${dnsCommandDirectory}/resolvectl`) : Bun.which("resolvectl");
+  if (managed && resolvedRunning && !resolvectl) {
+    throw new Error("Linux tunnel DNS permissions are missing. Run bun run install:local to set them up.");
+  }
+  const manageSystemDns = resolvedRunning && Boolean(resolvectl);
   const lock = `${path}.run`;
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   try {
@@ -96,33 +119,48 @@ export async function runRoute(config: Config, path: string, mode: Mode, signal:
     ...(uplink ? { uplinkInterface: uplink } : {}),
   };
   const publish = () => writePrivateJson(`${lock}/status.json`, status);
-  const scanner = createScanner(mode === "tunnel" ? createEndpointResolver() : undefined);
+  let lastLogAt = 0;
+  const log = (message: string, write = console.log) => {
+    lastLogAt = Date.now();
+    write(`[${new Date(lastLogAt).toISOString()}] ${message}`);
+  };
+  const scanner = createScanner(mode === "tunnel" ? createEndpointResolver() : undefined, log);
 
   try {
     await publish();
     while (!signal.aborted) {
-      const report = await scanner.scan(config, signal, uplink);
-      printScan(report);
+      const startedAt = Date.now();
+      log(`Starting ${mode} route scan…`);
+      const heartbeat = setInterval(() => {
+        if (!signal.aborted && Date.now() - lastLogAt >= 15_000) {
+          log(`Scan still running (${Math.floor((Date.now() - startedAt) / 1000)} s elapsed).`);
+        }
+      }, 15_000);
+      const report = await scanner.scan(config, signal, uplink).finally(() => clearInterval(heartbeat));
+      printScanSummary(report, log);
       status.checkedAt = new Date().toISOString();
       const selected = report.selected;
 
       if (selected?.id !== activeId || !session) {
+        if (!selected && session) log("Stopping the active route because no node passed the checks.");
         await session?.stop();
         session = undefined;
         activeId = undefined;
         status.active = null;
         if (selected) {
           try {
+            log(`Activating ${selected.name} · ${selected.subscription}…`);
             session = await startXray(selected, {
-              mode, binary: await xrayBinary(config.xray), signal, interface: uplink, manageSystemDns,
+              mode, binary: managed ?? await xrayBinary(config.xray), signal, interface: uplink, manageSystemDns,
+              ...(managed ? { tunnelName: tunnelInterface(process.getuid!()), dnsCommandDirectory } : {}),
               ...(mode === "proxy" ? { port: config.proxyPort } : {}),
             });
             activeId = selected.id;
             status.active = { name: selected.name, subscription: selected.subscription };
-            console.log(mode === "proxy" ? `Active proxy: 127.0.0.1:${session.port}` : "Active system tunnel.");
+            log(mode === "proxy" ? `Active proxy: 127.0.0.1:${session.port}` : "Active system tunnel.");
           } catch (error) {
             signal.throwIfAborted();
-            console.error(error instanceof Error ? error.message : "Could not activate the selected route.");
+            log(error instanceof Error ? error.message : "Could not activate the selected route.", console.error);
           }
         }
       }
@@ -134,11 +172,12 @@ export async function runRoute(config: Config, path: string, mode: Mode, signal:
       await publish();
       const interval = new AbortController();
       const waitSignal = AbortSignal.any([signal, interval.signal]);
+      if (!signal.aborted) log(`Next scan in ${config.scanIntervalSeconds} s.`);
       const delay = pause(config.scanIntervalSeconds * 1000, waitSignal).then(() => "interval" as const);
       const event = session ? await Promise.race([delay, session.exited.then(() => "exit" as const)]) : await delay;
       interval.abort();
       if (event === "exit" && !signal.aborted) {
-        console.error("Xray stopped; retrying the scan after the configured interval.");
+        log(`Xray stopped. Retrying in ${config.scanIntervalSeconds} s.`, console.error);
         await session?.stop();
         session = undefined;
         activeId = undefined;

@@ -1,8 +1,9 @@
-import { chmod, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
+import { bundledXrayVersion as version } from "../src/tunnel.ts";
+import pkg from "../package.json";
 
-const version = "26.11.9";
 const release = `https://github.com/XTLS/Xray-core/releases/tag/v${version}`;
 const assets = {
   "darwin-arm64": ["Xray-macos-arm64-v8a.zip", "233f0c66681cd0726f81a6b2b6ed6a5710869e312047b522e46ed53035bebd26"],
@@ -19,6 +20,9 @@ if (!unzip) throw new Error("unzip is required to build RoutePick.");
 
 const project = resolve(import.meta.dir, "..");
 const output = join(project, "dist");
+const installLocal = Bun.argv.includes("--install");
+const installTunnel = installLocal && process.platform === "linux" && !Bun.argv.includes("--proxy-only");
+const packageRelease = Bun.argv.includes("--package");
 await mkdir(output, { recursive: true });
 const staging = await mkdtemp(join(output, ".build-"));
 
@@ -37,7 +41,8 @@ try {
     const child = Bun.spawn([unzip, "-p", zip, entry], { stdout: Bun.file(destination), stderr: "inherit" });
     if (await child.exited !== 0) throw new Error(`Could not extract ${entry} from the Xray archive.`);
   };
-  await extract("xray", join(staging, "routepick-xray.bin"));
+  const core = join(staging, "routepick-xray.bin");
+  await extract("xray", core);
   const license = join(staging, "routepick-xray-license.txt");
   await extract("LICENSE", license);
   const upstreamLicense = await Bun.file(license).text();
@@ -47,6 +52,7 @@ try {
   await Bun.write(entry, `
     import "./routepick-xray.bin" with { type: "file" };
     import "./routepick-xray-license.txt" with { type: "file" };
+    import ${JSON.stringify(join(project, "scripts", "install-tunnel.sh"))} with { type: "file" };
     import ${JSON.stringify(join(project, "src", "cli.ts"))};
   `);
   const executable = join(staging, "routepick");
@@ -60,23 +66,44 @@ try {
   const built = join(output, "routepick");
   await rename(executable, built);
   console.log(`Built ${built}`);
-  if (Bun.argv.includes("--install")) {
+  if (installLocal) {
     const paths = (process.env.PATH || "").split(delimiter);
     const bunBin = join(process.env.BUN_INSTALL || join(homedir(), ".bun"), "bin");
     const bin = resolve(process.env.ROUTEPICK_BIN_DIR || (paths.includes(bunBin) ? bunBin : join(homedir(), ".local", "bin")));
-    await mkdir(bin, { recursive: true });
-    const installDir = await mkdtemp(join(bin, ".routepick-"));
-    try {
-      const copy = join(installDir, "routepick");
-      await Bun.write(copy, Bun.file(built));
-      await chmod(copy, 0o755);
-      const installed = join(bin, "routepick");
-      await rename(copy, installed);
-      console.log(`Installed ${installed}`);
-      if (!paths.includes(bin)) console.log(`Add ${bin} to PATH or run ${installed} directly.`);
-    } finally {
-      await rm(installDir, { recursive: true, force: true });
-    }
+    const child = Bun.spawn([built, "install", "--bin-dir", bin, ...(installTunnel ? ["--with-tunnel"] : [])], {
+      stdin: "inherit", stdout: "inherit", stderr: "inherit",
+    });
+    process.exitCode = await child.exited;
+  }
+  if (packageRelease) {
+    const bunTag = `bun-v${Bun.version}`;
+    const bunLicense = await fetch(`https://raw.githubusercontent.com/oven-sh/bun/${bunTag}/LICENSE.md`, {
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!bunLicense.ok) throw new Error(`Bun license download failed (HTTP ${bunLicense.status}).`);
+    const bundleName = `routepick-${pkg.version}-${target}`;
+    const bundle = join(staging, bundleName);
+    await mkdir(bundle);
+    await copyFile(built, join(bundle, "routepick"));
+    const installer = join(bundle, "install.sh");
+    await copyFile(join(project, "scripts", "install.sh"), installer);
+    await chmod(installer, 0o755);
+    await copyFile(license, join(bundle, "Xray-LICENSE.txt"));
+    await Bun.write(join(bundle, "Bun-LICENSE.txt"), [
+      `Bun ${Bun.version}`,
+      `Source: https://github.com/oven-sh/bun/tree/${bunTag}`,
+      `JavaScriptCore source: https://github.com/oven-sh/webkit`,
+      `Use the WebKit revision pinned in that Bun source tree. Bun's build instructions are included below.`,
+      "",
+      await bunLicense.text(),
+    ].join("\n"));
+    const tarball = `${bundleName}.tar.gz`;
+    const child = Bun.spawn(["tar", "-czf", join(staging, tarball), "-C", staging, bundleName], {
+      stdout: "inherit", stderr: "inherit",
+    });
+    if (await child.exited !== 0) throw new Error("Could not create the release archive.");
+    await rename(join(staging, tarball), join(output, tarball));
+    console.log(`Packaged ${join(output, tarball)}`);
   }
 } finally {
   await rm(staging, { recursive: true, force: true });

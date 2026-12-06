@@ -1,6 +1,6 @@
 {
   "name": "routepick",
-  "version": "0.1.0",
+  "version": "0.1.0-beta.1",
   "private": true,
   "type": "module",
   "bin": {
@@ -9,6 +9,7 @@
   "scripts": {
     "start": "bun src/cli.ts",
     "build": "bun scripts/build.ts",
+    "package:release": "bun scripts/build.ts --package",
     "typecheck": "tsc --noEmit",
     "test": "bun test",
     "install:local": "bun install --frozen-lockfile && bun scripts/build.ts --install"

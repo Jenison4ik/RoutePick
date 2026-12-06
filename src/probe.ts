@@ -34,6 +34,7 @@ interface CheckOptions {
   concurrency: number;
   interface?: string;
   signal?: AbortSignal;
+  onProgress?: (message: string) => void;
   onResult?: (result: NodeResult) => void;
 }
 
@@ -150,10 +151,13 @@ async function checkService(
   port: number,
   service: Service,
   signal?: AbortSignal,
+  onAttempt?: (attempt: Attempt, number: number) => void,
 ): Promise<ServiceResult> {
   const attempts: Attempt[] = [];
-  for (let attempt = 0; attempt < 3; attempt++) {
-    attempts.push(await checkAttempt(curl, port, service, signal));
+  for (let number = 1; number <= 3; number++) {
+    const attempt = await checkAttempt(curl, port, service, signal);
+    attempts.push(attempt);
+    onAttempt?.(attempt, number);
   }
 
   const times = attempts.flatMap((attempt) => attempt.ok ? [attempt.ttfbMs] : []);
@@ -170,9 +174,11 @@ async function checkNode(
 ): Promise<NodeResult> {
   const { id, name, subscription, country } = candidate;
   const node = { id, name, subscription, country };
+  const label = `${name} · ${subscription}`;
   const results: ServiceResult[] = [];
   let session: XraySession | undefined;
   try {
+    options.onProgress?.(`${label} · Starting Xray…`);
     session = await startXray(candidate, {
       mode: "proxy",
       binary: options.binary,
@@ -180,20 +186,28 @@ async function checkNode(
       signal: options.signal,
     });
     for (const service of services) {
-      results.push(await checkService(curl, session.port, service, options.signal));
+      const target = `${label} · ${service.name}`;
+      options.onProgress?.(`${target} · Checking 3 HTTPS requests (${service.timeoutMs} ms timeout each)…`);
+      results.push(await checkService(curl, session.port, service, options.signal, options.onProgress && ((attempt, number) => {
+        const outcome = attempt.ok ? `HTTP ${attempt.status} · ${Math.round(attempt.ttfbMs)} ms to first byte` : attempt.error;
+        options.onProgress?.(`${target} · Attempt ${number}/3 · ${outcome}`);
+      })));
     }
 
     const scoreMs = results.every((result) => result.passed)
       ? results.reduce((sum, result) => sum + result.medianMs!, 0) / results.length
       : null;
     return { node, services: results, scoreMs };
-  } catch {
+  } catch (error) {
     options.signal?.throwIfAborted();
+    const message = session ? "Could not complete the node checks" : "Could not start Xray for this node";
+    const detail = !session && error instanceof Error ? ` · ${error.message}` : "";
+    options.onProgress?.(`${label} · ${message}${detail}`);
     return {
       node,
       services: results,
       scoreMs: null,
-      error: session ? "Could not complete the node checks" : "Could not start Xray for this node",
+      error: message,
     };
   } finally {
     await session?.stop();

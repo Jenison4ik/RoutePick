@@ -1,0 +1,112 @@
+name: RoutePick beta
+
+on:
+  push:
+    branches:
+      - 'release/v*-beta.*'
+    tags:
+      - 'v*-beta.*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: beta-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Package ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-24.04
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+          - target: darwin-x64
+            runner: macos-15-intel
+          - target: darwin-arm64
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun test
+      - name: Build and verify the release archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=${GITHUB_REF##*/}
+          version=$(bun -p 'require("./package.json").version')
+          test "$tag" = "v$version"
+          bun run package:release
+          bundle="routepick-$version-$TARGET"
+          archive="dist/$bundle.tar.gz"
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          directory="$RUNNER_TEMP/$bundle"
+          "$directory/install.sh" --bin-dir "$RUNNER_TEMP/routepick-bin"
+          installed="$RUNNER_TEMP/routepick-bin/routepick"
+          "$installed" --version | grep -F "$version"
+          "$installed" licenses | grep -F 'Xray-core'
+          test -s "$directory/Bun-LICENSE.txt"
+          test -s "$directory/Xray-LICENSE.txt"
+          if [[ "$TARGET" == linux-* ]]; then
+            mkdir "$RUNNER_TEMP/test-path"
+            cat > "$RUNNER_TEMP/test-path/sudo" <<'SH'
+          #!/bin/sh
+          set -eu
+          test "$1" = --
+          test "$2" = /bin/sh
+          /bin/sh -n "$3"
+          "$4" version
+          touch "$RUNNER_TEMP/verified-tunnel-setup"
+          SH
+            chmod +x "$RUNNER_TEMP/test-path/sudo"
+            PATH="$RUNNER_TEMP/test-path:$PATH" "$directory/install.sh" --with-tunnel --bin-dir "$RUNNER_TEMP/routepick-bin"
+            test -f "$RUNNER_TEMP/verified-tunnel-setup"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: routepick-${{ matrix.target }}
+          path: dist/routepick-*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    name: Publish GitHub prerelease
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: routepick-*
+          path: release
+          merge-multiple: true
+      - name: Publish archives and checksums
+        shell: bash
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag=${GITHUB_REF##*/}
+          assets=(routepick-"${tag#v}"-{linux-x64,linux-arm64,darwin-x64,darwin-arm64}.tar.gz)
+          sha256sum "${assets[@]}" > SHA256SUMS
+          gh release create "$tag" "${assets[@]}" SHA256SUMS --target "$GITHUB_SHA" \
+            --prerelease --title "RoutePick $tag" \
+            --notes 'First beta. Download the archive for your platform, verify SHA256SUMS, and run ./install.sh. On Linux, add --with-tunnel to configure system tunnel permissions. The archive includes RoutePick, the Bun runtime and Xray-core. curl is required for HTTPS checks.'

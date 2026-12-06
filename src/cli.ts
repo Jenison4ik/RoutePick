@@ -3,6 +3,7 @@ import { createCLI, defineCommand, option } from "@bunli/core";
 import { z } from "zod";
 import { configPath, readConfig, requireReady } from "./config.ts";
 import { printEmbeddedLicense } from "./embedded.ts";
+import { installRoutePick } from "./install.ts";
 import { checkUplink, runRoute, showStatus } from "./runner.ts";
 import { createScanner, printScan } from "./scan.ts";
 import { setup } from "./setup.ts";
@@ -18,6 +19,18 @@ cli.command(defineCommand({
   name: "licenses",
   description: "Show the bundled Xray-core license and source",
   handler: printEmbeddedLicense,
+}));
+
+cli.command(defineCommand({
+  name: "install",
+  description: "Install this RoutePick binary for the current user",
+  options: {
+    "bin-dir": option(z.string().optional(), { description: "Installation directory (default: ~/.local/bin)" }),
+    "with-tunnel": option(z.boolean().default(false), { argumentKind: "flag", description: "Set up Linux tunnel permissions with sudo" }),
+  },
+  async handler({ flags }) {
+    await installRoutePick(flags["bin-dir"], flags["with-tunnel"]);
+  },
 }));
 
 cli.command(defineCommand({
