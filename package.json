@@ -22,5 +22,8 @@
     "@bunli/runtime": "^0.3.2",
     "@opentui/core": "0.1.97",
     "zod": "^4.6.7"
+  },
+  "patchedDependencies": {
+    "@opentui/react@0.1.97": "patches/@opentui%2Freact@0.1.97.patch"
   }
 }

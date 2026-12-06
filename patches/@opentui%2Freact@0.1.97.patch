@@ -1,0 +1,43 @@
+diff --git a/chunk-dz5xbr9p.js b/chunk-dz5xbr9p.js
+index 06a27eb3dc0511695130ed31983778322e153c6d..141ee9cde25bc51b693840bdc37e6860c66c3082 100644
+--- a/chunk-dz5xbr9p.js
++++ b/chunk-dz5xbr9p.js
+@@ -545,12 +545,6 @@ $ bun add react-devtools-core@7 -d
+   }
+ }
+ reconciler.injectIntoDevTools();
+-function _render(element, root) {
+-  const container = reconciler.createContainer(root, ConcurrentRoot, null, false, null, "", console.error, console.error, console.error, console.error, null);
+-  reconciler.updateContainer(element, container, null, () => {});
+-  return container;
+-}
+-
+ // src/reconciler/renderer.ts
+ var _r = reconciler;
+ var flushSync = _r.flushSyncFromReconciler ?? _r.flushSync;
+@@ -559,16 +553,21 @@ function createRoot(renderer) {
+   let container = null;
+   const cleanup = () => {
+     if (container) {
+-      reconciler.updateContainer(null, container, null, () => {});
++      renderer.off(CliRenderEvents.DESTROY, cleanup);
++      reconciler.updateContainerSync(null, container, null, null);
+       reconciler.flushSyncWork();
+       container = null;
+     }
+   };
+-  renderer.once(CliRenderEvents.DESTROY, cleanup);
+   return {
+     render: (node) => {
+-      engine.attach(renderer);
+-      container = _render(React2.createElement(AppContext.Provider, { value: { keyHandler: renderer.keyInput, renderer } }, React2.createElement(ErrorBoundary, null, node)), renderer.root);
++      if (!container) {
++        engine.attach(renderer);
++        container = reconciler.createContainer(renderer.root, ConcurrentRoot, null, false, null, "", console.error, console.error, console.error, console.error, null);
++        renderer.once(CliRenderEvents.DESTROY, cleanup);
++      }
++      const element = React2.createElement(AppContext.Provider, { value: { keyHandler: renderer.keyInput, renderer } }, React2.createElement(ErrorBoundary, null, node));
++      reconciler.updateContainer(element, container, null, null);
+     },
+     unmount: cleanup
+   };
