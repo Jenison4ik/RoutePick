@@ -4,6 +4,20 @@
 
 ## Установка
 
+Установите бету из терминала. Скрипт сам определит платформу, скачает нужный архив и проверит SHA‑256 перед установкой.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Jenison4ik/RoutePick/main/scripts/install-release.sh | sh
+```
+
+Для системного туннеля на Linux передайте флаг `--with-tunnel`. Установщик запросит `sudo` для настройки прав Xray.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Jenison4ik/RoutePick/main/scripts/install-release.sh | sh -s -- --with-tunnel
+```
+
+### Ручная установка
+
 Откройте [RoutePick v0.1.0-beta.1](https://github.com/Jenison4ik/RoutePick/releases/tag/v0.1.0-beta.1) и скачайте `SHA256SUMS` и архив для своей системы. В архив входят RoutePick, рантайм Bun и Xray-core. Для проверок нужен системный `curl`.
 
 | Система | Архив |
