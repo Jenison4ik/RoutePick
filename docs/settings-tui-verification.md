@@ -2,6 +2,17 @@
 
 Worktree `/home/jnsn/RoutePick-settings-tui`, branch `feat/settings-tui`, starting commit `f625e6c`. Verification ran on Linux with Bun 1.4.5 from `/home/jnsn/.bun/bin/bun`.
 
+## PR delivery and release-chain verification
+
+- Fetched `origin/main` and rebased the implementation onto `262599d` (two README/installer commits after `f625e6c`). Rebase completed without conflicts. The original user checkout was not modified.
+- GitHub has the published prerelease `v0.1.0-beta.1`, with four platform archives and `SHA256SUMS`; `/releases/latest` returns 404 because this is a prerelease. `scripts/install-release.sh` on main pins that tag. It maps Linux/macOS x64/ARM64, downloads checksums and the archive, verifies SHA-256, extracts it and runs the archive's `install.sh`. It does not build the current branch. The release installer is unchanged by this PR.
+- Important existing divergence: release tag `838147f` contains `.github/workflows/beta.yml`, `package:release`, and tunnel-install support that are **not on main**. The workflow checks out the triggering release ref, runs frozen install/typecheck/tests and packages all four platforms; it triggers only on `release/v*-beta.*` branches and `v*-beta.*` tags, not PRs. No workflow was added or triggered and no release was published here.
+- Both main's `build` and the tagged `package:release` compile `src/cli.ts`, which imports `setup.ts` and the new `settings-screen.ts`. No separate prebuilt UI asset or source-list update is required.
+- Re-ran on the rebased feature branch: `bun test` (10 passing, 96 assertions), `bun run typecheck`, all seven offline PTY groups, `bun run build`, and `git diff --check`: all passed. Built Linux x64 binary entered the new dashboard and exited via Esc with alternate-screen restoration and an unchanged isolated `{}` config. CLI help and embedded Xray license smoke tests passed.
+- Separately cloned the repository into scratch, checked out `v0.1.0-beta.1`, and made an **uncommitted local integration rehearsal** of the feature branch. Only README conflicted; for this build-only experiment the tagged README was retained. No production/release source was overwritten. On that combined tree: frozen install, 11 unit tests/101 assertions, typecheck, seven offline PTY groups and `bun run package:release` passed. Extracted the resulting Linux x64 archive, ran its real `install.sh --bin-dir <scratch>/installed` without tunnel flags/sudo, and confirmed the installed binary displays the new settings dashboard and restores the terminal on Esc. These scratch artifacts are verification only, not a published beta or a new release.
+- Delivery requires merging this PR, incorporating the TUI into the actual release source line (or bringing existing release infrastructure to main, resolving the README divergence), preparing a new version/tag, passing the four-platform release matrix, publishing archives/checksums, then updating the install script's pinned tag. Merge alone, or publishing another release without changing the pin, does not update ordinary installs. Those release actions require separate authorization.
+- macOS and ARM64 artifacts were not built/executed locally. No VPN, live subscription or network-routing test was run. Build network access was limited to upstream Xray/license downloads and package installation.
+
 ## Baseline
 
 ```sh

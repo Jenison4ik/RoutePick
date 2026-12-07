@@ -41,6 +41,28 @@ cd routepick-0.1.0-beta.1-linux-x64
 
 По умолчанию команда устанавливается в `~/.local/bin`. Если терминал не находит `routepick`, добавьте этот каталог в `PATH`, например командой `export PATH="$HOME/.local/bin:$PATH"` для текущего сеанса. Другой каталог можно выбрать через `./install.sh --bin-dir путь`. При обновлении установщик заменяет бинарник и сохраняет пользовательский конфиг.
 
+### Проверка нового Settings TUI до релиза
+
+Обычный установщик выше скачивает **опубликованный `v0.1.0-beta.1`**, а не исходники `main` или этой ветки. Новый Settings TUI не появится в такой установке до включения изменений в будущий релиз и обновления закреплённого тега в `scripts/install-release.sh`. Существующие архивы не обновляются после merge.
+
+Для проверки ветки нужны Git и Bun (проверено с Bun 1.4.5). Если Bun отсутствует, используйте [официальную инструкцию установки Bun](https://bun.com/docs/installation); на Linux установщику Bun нужен `unzip`. Следующие команды создают отдельный checkout и пустой приватный конфиг, не устанавливают системный `routepick` и не используют ваши подписки:
+
+```sh
+(
+  set -eu
+  test_dir=$(mktemp -d "$HOME/routepick-tui-test.XXXXXX")
+  git clone --branch feat/settings-tui --single-branch https://github.com/Jenison4ik/RoutePick.git "$test_dir/source"
+  cd "$test_dir/source"
+  bun install --frozen-lockfile
+  mkdir -m 700 "$test_dir/config"
+  printf '{}\n' > "$test_dir/config/config.json"
+  chmod 600 "$test_dir/config/config.json"
+  ROUTEPICK_CONFIG="$test_dir/config/config.json" XDG_CONFIG_HOME="$test_dir/config" bun run start
+)
+```
+
+Пустой существующий конфиг открывает сразу настройки. Можно проверить навигацию, редакторы, сохранение режима и выход через Esc/Ctrl+C без VPN. Не добавляйте реальные подписки и не запускайте проверки маршрутов для такого smoke test. Без `ROUTEPICK_CONFIG` приложение использует обычный пользовательский конфиг. Запуск из исходников не включает Xray; для просмотра и редактирования настроек он не нужен. Для проверки компиляции используйте `bun run build`, затем запускайте `./dist/routepick` с теми же переменными окружения — не `routepick` из `PATH`. Сборка требует `unzip` и скачивает проверяемый по SHA‑256 Xray, но не запускает VPN.
+
 ## Быстрый старт
 
 1. Выполните `routepick` в интерактивном терминале. Вставьте HTTPS-ссылку на VPN-подписку и нажмите Enter. Дополнительные подписки можно добавить в меню **Subscriptions**.
