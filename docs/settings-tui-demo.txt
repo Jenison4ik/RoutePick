@@ -1,0 +1,39 @@
+RoutePick settings TUI · captured from a Linux PTY with synthetic settings
+
+Settings · 88 × 24
+  RoutePick  /  Settings
+
+  Configuration
+    Subscriptions                            1 configured
+    Countries and locations                  DE, NL
+    HTTPS services                           1 check
+    Connection mode                          SOCKS5 · 127.0.0.1:1080
+
+  Route tools
+  › Check routes
+    Connection status
+    Exit
+
+  ↑ ↓ Navigate  ·  Enter Select  ·  Esc Exit
+
+Connection mode · 88 × 24
+  RoutePick  /  Connection mode
+  › Local SOCKS5 proxy                       127.0.0.1:1080
+    System tunnel
+  ↑ ↓ Navigate  ·  Enter Select  ·  Esc Back
+
+Settings after resize · 36 × 7
+Settings
+Settings saved.
+  Connection mode  ·  System tunnel
+  Check routes
+  Connection status
+› Exit
+7/7  ↑↓  Enter  Esc Exit
+
+Masked subscription replacement · 88 × 24
+  RoutePick  /  Replace subscription link
+  [ •••••••••••••••••••••••• ]
+  F2  HWID On
+  Link ready · 41 characters. Press Enter to import.
+  Enter Import  ·  Ctrl+U Clear  ·  Backspace Edit  ·  Esc Back
