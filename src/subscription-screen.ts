@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { BoxRenderable, createCliRenderer, TextRenderable } from "@opentui/core";
+import type { CliRenderer, KeyEvent, PasteEvent } from "@opentui/core";
+import type { SettingsScreen } from "./settings-screen.ts";
 import { httpsUrl } from "./config.ts";
 import { importSubscription, SubscriptionImportError } from "./subscriptions.ts";
 import type { SubscriptionSource } from "./subscriptions.ts";
@@ -7,36 +8,14 @@ import type { SubscriptionSource } from "./subscriptions.ts";
 const maxUrlLength = 4096;
 
 // Only the mask and derived status are passed to the renderer or terminal history.
-export async function subscriptionScreen(taken: readonly string[], signal: AbortSignal, previous?: SubscriptionSource) {
-  const renderer = await createCliRenderer({
-    screenMode: "alternate-screen",
-    backgroundColor: "#111827",
-    exitOnCtrlC: false,
-    useMouse: false,
-    consoleMode: "disabled",
-    openConsoleOnError: false,
-    exitSignals: [],
-  });
-
-  const panel = new BoxRenderable(renderer, { width: "100%", maxWidth: 76, flexDirection: "column", padding: 1 });
-  renderer.root.add(panel);
-  const line = (content: string, fg: string) => {
-    const text = new TextRenderable(renderer, { content, fg, wrapMode: "word" });
-    panel.add(text);
-    return text;
-  };
-
-  line("RoutePick  /  Add subscription", "#E0F2FE");
-  line(" ", "#E0F2FE");
-  line("Paste your HTTPS subscription link.", "#F1F5F9");
-  const field = line("[ waiting for a link ]", "#7DD3FC");
+export async function subscriptionScreen(
+  screen: SettingsScreen, renderer: CliRenderer, taken: readonly string[], signal: AbortSignal,
+  previous?: SubscriptionSource,
+) {
+  if (signal.aborted) return null;
   let hwidEnabled = previous?.hwid?.enabled ?? false;
   const hwids = new Map<string, string>();
   if (previous?.hwid) hwids.set(new URL(previous.url).origin, previous.hwid.id);
-  const hwidSetting = line(`F2  HWID ${hwidEnabled ? "On" : "Off"}`, "#CBD5E1");
-  line(" ", "#E0F2FE");
-  const status = line("Your link is masked to protect its access token.", "#CBD5E1");
-  line("Enter  Import   •   Backspace  Edit   •   Ctrl+U  Clear   •   Esc  Back", "#CBD5E1");
 
   type Import = Awaited<ReturnType<typeof importSubscription>>;
   const result = Promise.withResolvers<Import | null>();
@@ -46,21 +25,29 @@ export async function subscriptionScreen(taken: readonly string[], signal: Abort
   requestSignal.addEventListener("abort", onAbort, { once: true });
   let value = "";
   let importing = false;
+  const initialStatus = "Paste an HTTPS subscription link. The link stays masked.";
+  let status = initialStatus;
+
+  function draw() {
+    const field = value ? `[ ${"•".repeat(Math.min(value.length, 24))} ]` : "[ waiting for a link ]";
+    screen.maskedLink(previous ? "Replace subscription link" : "Add subscription",
+      field, `F2  HWID ${hwidEnabled ? "On" : "Off"}`, status);
+  }
 
   function update() {
-    field.content = value ? `[ ${"•".repeat(Math.min(value.length, 24))} ]` : "[ waiting for a link ]";
     const parsed = httpsUrl.safeParse(value.trim());
-    status.content = parsed.success
+    status = parsed.success
       ? `Link ready · ${value.trim().length} characters. Press Enter to import.`
-      : value ? `Link captured · ${value.length} characters`
-        : "Your link is masked to protect its access token.";
+      : value ? `Link captured · ${value.length} characters` : initialStatus;
+    draw();
   }
 
   function append(input: string, pasted = false) {
-    if (importing) return;
+    if (importing || requestSignal.aborted) return;
     const next = pasted && /^https:\/\//i.test(input) ? input : value + input;
     if (/[\p{Cc}\p{Cf}]/u.test(input) || next.length > maxUrlLength) {
-      status.content = "Use one HTTPS link, up to 4096 characters.";
+      status = "Use one HTTPS link, up to 4096 characters.";
+      draw();
       return;
     }
     value = next;
@@ -68,14 +55,16 @@ export async function subscriptionScreen(taken: readonly string[], signal: Abort
   }
 
   async function submit() {
-    if (importing) return;
+    if (importing || requestSignal.aborted) return;
     const parsed = httpsUrl.safeParse(value.trim());
     if (!parsed.success) {
-      status.content = parsed.error.issues[0]?.message ?? "Enter a complete HTTPS link.";
+      status = parsed.error.issues[0]?.message ?? "Enter a complete HTTPS link.";
+      draw();
       return;
     }
     importing = true;
-    status.content = "Importing subscription… Esc to cancel.";
+    status = "Importing subscription… Esc to cancel.";
+    draw();
     try {
       const origin = new URL(parsed.data).origin;
       const id = hwids.get(origin) ?? (hwidEnabled ? randomUUID() : undefined);
@@ -84,27 +73,28 @@ export async function subscriptionScreen(taken: readonly string[], signal: Abort
       result.resolve(await importSubscription(parsed.data, taken, requestSignal, hwid));
     } catch (error) {
       if (!requestSignal.aborted) {
-        status.content = error instanceof SubscriptionImportError
+        status = error instanceof SubscriptionImportError
           ? error.reason === "hwid-required" && !hwidEnabled
             ? "This subscription requires HWID. Press F2, then Enter to retry."
             : error.message
           : "Could not import the subscription. Try again.";
+        draw();
       }
     } finally {
       importing = false;
     }
   }
 
-  renderer.keyInput.on("paste", (event) => {
+  const paste = (event: PasteEvent) => {
     event.preventDefault();
     append(new TextDecoder().decode(event.bytes).trim(), true);
-  });
-  renderer.keyInput.on("keypress", (key) => {
-    if (key.name === "escape" || (key.ctrl && key.name === "c")) {
+  };
+  const keypress = (key: KeyEvent) => {
+    if (requestSignal.aborted) return;
+    if (key.name === "escape") {
       cancel.abort();
     } else if (key.name === "f2" && !importing) {
       hwidEnabled = !hwidEnabled;
-      hwidSetting.content = `F2  HWID ${hwidEnabled ? "On" : "Off"}`;
       update();
     } else if (key.name === "return" || key.name === "enter") {
       void submit();
@@ -114,13 +104,18 @@ export async function subscriptionScreen(taken: readonly string[], signal: Abort
     } else if (!key.ctrl && !key.meta && !key.option && key.sequence && !/[\p{Cc}\p{Cf}]/u.test(key.sequence)) {
       append(key.sequence);
     }
-  });
+  };
 
+  renderer.keyInput.on("paste", paste);
+  renderer.keyInput.on("keypress", keypress);
+  renderer.on("resize", draw);
   try {
-    if (signal.aborted) onAbort();
+    draw();
     return await result.promise;
   } finally {
     requestSignal.removeEventListener("abort", onAbort);
-    renderer.destroy();
+    renderer.off("resize", draw);
+    renderer.keyInput.off("keypress", keypress);
+    renderer.keyInput.off("paste", paste);
   }
 }

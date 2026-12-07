@@ -59,9 +59,13 @@ async function readStatus(path: string): Promise<Status | undefined> {
   }
 }
 
-export async function showStatus(path: string): Promise<void> {
+export async function formatStatus(path: string): Promise<string> {
   const status = await readStatus(path);
-  console.log(status ? JSON.stringify(status, null, 2) : "RoutePick is not running for this configuration.");
+  return status ? JSON.stringify(status, null, 2) : "RoutePick is not running for this configuration.";
+}
+
+export async function showStatus(path: string): Promise<void> {
+  console.log(await formatStatus(path));
 }
 
 export async function checkUplink(config: Config, path: string): Promise<string | undefined> {
